@@ -1,4 +1,7 @@
+import {teamDownloads} from './download-access.js';
 const localHosts = ['127.0.0.1', 'localhost'];
+const helperEndpoint = 'http://127.0.0.1:8793/';
+const publishedSite = new URL('https://peichengwu0-a11y.github.io/xuntu-browser-gallery/');
 
 function cloudAsset(item, imageUrl) {
   return {
@@ -29,12 +32,15 @@ export async function fetchCosSnapshot() {
 }
 
 export async function createCosGallery() {
-  const response = await fetch(new URL('./cos-config.json', import.meta.url));
+  const response = await fetch(new URL('./cos-config.json', import.meta.url), {redirect:'error'});
   if (!response.ok) return null;
   const config = await response.json();
   const local = localHosts.includes(location.hostname);
-  const address = config.apiEndpoint || (local ? 'http://127.0.0.1:8793/' : '');
-  if (!address) return null;
+  const cosHost = `${config.bucket}.cos.${config.region}.myqcloud.com`;
+  const published = location.origin === publishedSite.origin && location.pathname.startsWith(publishedSite.pathname);
+  const assistant = published ? createClient(new URL(helperEndpoint), cosHost, false, true) : null;
+  const address = config.apiEndpoint || (local ? helperEndpoint : '');
+  if (!address) return published ? teamDownloads(assistant,cosHost) : null;
   const endpoint = new URL(address);
   if (!['https:', 'http:'].includes(endpoint.protocol)
       || (endpoint.protocol !== 'https:' && !(local && localHosts.includes(endpoint.hostname)))
@@ -42,11 +48,18 @@ export async function createCosGallery() {
     throw new Error('云图库需要有效的 HTTPS 服务地址。');
   }
   if (!endpoint.pathname.endsWith('/')) endpoint.pathname += '/';
-  const cosHost = `${config.bucket}.cos.${config.region}.myqcloud.com`;
+  const gallery = createClient(endpoint, cosHost, local, false);
+  gallery.visitorHelper = assistant;
+  return gallery;
+}
+
+function createClient(endpoint, cosHost, local, isAssistant) {
+  const localCodeAccess = local && location.port === '8792' && endpoint.href === helperEndpoint;
   const sessionKey = local && localHosts.includes(endpoint.hostname)
     ? 'xuntu:cos-session:' + endpoint.href
     : '';
   let code = '';
+  let photoshop = false;
 
   function savedCode() {
     if (!sessionKey) return '';
@@ -72,10 +85,17 @@ export async function createCosGallery() {
   }
 
   async function request(path, method = 'GET', access = code, timeout = 45000) {
-    const response = await fetch(new URL(path, endpoint), {
-      method, headers: {Authorization: 'Bearer ' + access}, redirect: 'error',
-      cache: 'no-store', signal: AbortSignal.timeout(timeout)
-    });
+    let response;
+    try {
+      response = await fetch(new URL(path, endpoint), {
+        method, headers: {Authorization: 'Bearer ' + access}, redirect: 'error',
+        credentials: 'omit', referrerPolicy: 'no-referrer',
+        cache: 'no-store', signal: AbortSignal.timeout(timeout)
+      });
+    } catch (error) {
+      if (isAssistant) throw new Error('无法连接本机寻图助手。请先安装并启动新版助手，允许浏览器访问本地网络后再试。');
+      throw error;
+    }
     if (response.status === 401) {
       if (access === code) code = '';
       if (access === savedCode()) remember('');
@@ -89,16 +109,25 @@ export async function createCosGallery() {
   }
 
   return {
-    local,
+    local, isAssistant, host:endpoint.host,
+    get photoshop() { return photoshop; },
+    get canCopyCode() { return Boolean(localCodeAccess && code); },
+    async copyCode() {
+      if (!localCodeAccess || !code) throw new Error('请先连接本机素材库。');
+      await navigator.clipboard.writeText(code);
+    },
     get connected() { return Boolean(code); },
     get canResume() { return Boolean(savedCode()); },
-    disconnect() { code = ''; remember(''); },
+    disconnect() { code = ''; photoshop = false; remember(''); },
     async authorize(access) {
-      await request('usage', 'GET', access);
+      const status = await request('usage', 'GET', access, isAssistant ? 10000 : 45000);
+      if (isAssistant && typeof status.photoshop !== 'boolean') throw new Error('请更新并重新启动本机寻图助手，再连接在线图库。');
+      photoshop = status.photoshop === true;
       code = access;
       remember(access);
     },
     async catalog(access = code || savedCode(), {refresh=false} = {}) {
+      if (isAssistant) throw new Error('在线图库使用网站自带的缩略图。');
       const result = await request(refresh ? 'catalog?refresh=1' : 'catalog', 'GET', access);
       const assets = result.assets.map(item => {
         const image = new URL(item.preview, endpoint);

@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="导入本地素材包，通过截图找回素材与公盘位置。图片在当前浏览器中处理。">
   <meta name="application-name" content="tuji-browser-pages">
-  <title>寻图 · 浏览器版</title><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./pages.css?v=20261124-gallery-ui"><script>if(location.protocol==='file:')document.documentElement.classList.add('local-file')</script><script type="module" src="./app.js?v=20261126-public-previews"></script>
+  <title>寻图 · 浏览器版</title><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="./pages.css?v=20261124-gallery-ui"><script>if(location.protocol==='file:')document.documentElement.classList.add('local-file')</script><script type="module" src="./app.js?v=20261130-team-originals"></script>
 </head>
 <body>
 <header class="header"><a class="brand" href="./" aria-label="寻图浏览器版首页"><strong>BEAUTY <em>ASSET</em></strong></a><nav class="header-nav" aria-label="主导航"><button id="libraryTab" class="nav active">素材库</button><button id="manageTab" class="nav admin-link">后台上传</button></nav></header>
@@ -57,6 +57,8 @@
       <button id="cloudConnect" type="submit" class="primary">连接图库</button>
       <button id="cloudUsage" type="button" class="secondary" hidden>查看请求记录</button>
       <button id="cloudDisconnect" type="button" class="secondary" hidden>断开连接</button>
+      <button id="cloudCopyCode" type="button" class="secondary" hidden>复制本机访问码</button>
+      <button id="cloudSwitch" type="button" class="secondary" hidden>切换到本机助手</button>
       <button id="cloudClose" type="button" class="secondary">关闭</button>
     </div>
   </form>

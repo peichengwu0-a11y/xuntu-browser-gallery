@@ -33,7 +33,8 @@ jobs:
         run: |
           mkdir _site
           cp index.html style.css pages.css app.js bundle.js db.js folders.js search-worker.js vision-core.js lightglue-core.js shared-gallery.js cos-gallery.js README.md .nojekyll _site/
-          echo '{"apiEndpoint":""}' > _site/cos-config.json
+          cp cos-config.json _site/
+          cp download-access.js _site/
           cp -r vendor _site/vendor
           node scripts/site-previews.cjs stage _site/cos-snapshot
       - uses: actions/configure-pages@v5

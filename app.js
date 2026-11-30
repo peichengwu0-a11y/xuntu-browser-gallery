@@ -1,7 +1,7 @@
 import {allAssets,putAssets,removeAssets,hiddenIds} from './db.js';
 import {readBundle,exportBundle,imageRecord,validCch} from './bundle.js?v=20261014-fluid';
 import {fetchSharedGallery,assetBlob} from './shared-gallery.js';
-import {createCosGallery,fetchCosSnapshot} from './cos-gallery.js?v=20261125-site-thumbs';
+import {createCosGallery,fetchCosSnapshot} from './cos-gallery.js?v=20261130-team-originals';
 import {buildFolders,folderKey,inFolder,assetFolders,commonDirectory,folderName,cleanFolderNames,validFolders} from './folders.js?v=20261014-fluid';
 const $=id=>document.getElementById(id),state={assets:[],results:[],view:'all',manage:false,page:1,selected:new Set(),query:null,queryKey:0,quickReady:false,busy:false,ready:false,cancelled:false,detail:null};
 const pageSize=36,worker=new Worker(new URL('./search-worker.js?v=20261014-fluid',import.meta.url)),pending=new Map();
@@ -9,6 +9,7 @@ let cloudGallery=null, cloudAssets=[], cloudExpires=0, cloudIndexAbort=null;
 let cloudPhotoshop=false;
 let cloudCanSync=false;
 let usingSnapshot=false;
+function visitorHelper(){return cloudGallery?.isAssistant?cloudGallery:cloudGallery?.visitorHelper;}
 let libraryLoading=true;
 const cloudFeatures=new Map();
 let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,sharedGallery=null,waitingQuery=null,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
@@ -62,9 +63,11 @@ function render(){
   const current=list.slice((state.page-1)*pageSize,state.page*pageSize);
   $('count').textContent=visibleAssets().length.toLocaleString();$('resultCount').textContent=state.results.length;
   $('cloudAccess').hidden=state.manage||!cloudGallery;
-  $('cloudAccess').textContent=usingSnapshot&&!cloudGallery?.local
-    ?(cloudGallery?.connected?'原图访问已连接':'连接原图服务')
-    :cloudGallery?.connected?`COS 素材库 · ${cloudAssets.length.toLocaleString()} 张`:'连接 COS 素材库';
+  let accessLabel='连接 COS 素材库';
+  if(cloudGallery?.isAssistant)accessLabel=cloudGallery.connected?'本机助手已连接':'连接本机助手';
+  else if(usingSnapshot&&!cloudGallery?.local)accessLabel=cloudGallery?.connected?'原图访问已连接':'连接原图服务';
+  else if(cloudGallery?.connected)accessLabel=`COS 素材库 · ${cloudAssets.length.toLocaleString()} 张`;
+  $('cloudAccess').textContent=accessLabel;
   $('cloudAccess').classList.toggle('is-connected',Boolean(cloudGallery?.connected));
   $('libraryTab').classList.toggle('active',!state.manage);$('manageTab').classList.toggle('active',state.manage);
   $('libraryTab').setAttribute('aria-pressed',String(!state.manage));$('manageTab').setAttribute('aria-pressed',String(state.manage));
@@ -97,7 +100,7 @@ function render(){
       if(cloudGallery){
         const actions=document.createElement('div');
         actions.className='cos-asset-actions';
-        if(cloudPhotoshop)actions.append(cloudActionButton(a,'导入 PS','photoshop'));
+        if(cloudPhotoshop||visitorHelper())actions.append(cloudActionButton(a,'导入 PS','photoshop'));
         actions.append(cloudActionButton(a,'下载原图','download'));
         body.append(actions);
       }
@@ -198,7 +201,7 @@ async function prepareCloudIndex() {
 }
 
 async function renewVisibleCloudGallery(){
-  if(usingSnapshot||document.hidden||state.busy||!state.ready||!cloudGallery?.connected||cloudExpires-Date.now()>60_000)return;
+  if(usingSnapshot||cloudGallery?.isAssistant||document.hidden||state.busy||!state.ready||!cloudGallery?.connected||cloudExpires-Date.now()>60_000)return;
   beginTask('正在恢复 COS 素材库');
   $('cancelTask').hidden=true;
   try{
@@ -211,35 +214,69 @@ window.addEventListener('focus',renewVisibleCloudGallery);
 document.addEventListener('visibilitychange',renewVisibleCloudGallery);
 
 const cloudDialog=$('cloudDialog'), cloudForm=$('cloudForm'), cloudMessage=$('cloudMessage');
+let dialogService=null,pendingCloudAction=null;
 function updateCloudDialog() {
-  const connected=cloudGallery?.connected;
+  const connected=dialogService.connected;
+  const remoteOriginals=!dialogService.local&&!dialogService.isAssistant;
+  $('cloudTitle').textContent=dialogService.isAssistant?'本机寻图助手':remoteOriginals?'原图服务':'COS 素材库';
+  $('cloudLabel').textContent=dialogService.isAssistant?'本机助手访问码':remoteOriginals?'原图服务访问码':'访问码';
+  $('cloudConnect').textContent=dialogService.isAssistant?'连接本机助手':remoteOriginals?'连接原图服务':'连接图库';
+  $('cloudSwitch').hidden=!cloudGallery?.visitorHelper;
+  $('cloudSwitch').textContent=dialogService.isAssistant?'切换到原图服务':'切换到本机助手';
+  $('cloudCopyCode').hidden=!dialogService.canCopyCode;
   for(const id of ['cloudCode','cloudLabel','cloudConnect'])$(id).hidden=connected;
   for(const id of ['cloudUsage','cloudDisconnect'])$(id).hidden=!connected;
-  cloudMessage.textContent=usingSnapshot&&!cloudGallery?.local
-    ?(connected?'原图服务已连接。':'请输入团队访问码以下载原图。')
-    :connected?`已连接，共 ${cloudAssets.length.toLocaleString()} 张素材。`:'请输入团队图库访问码。';
+  if(dialogService.teamDownloads)$('cloudUsage').hidden=true;
+  if(dialogService.isAssistant){
+    cloudMessage.textContent=connected?'本机助手已连接。':'请启动这台电脑的寻图助手。在本机寻图的「COS 素材库」中点击「复制本机访问码」，粘贴到这里。浏览器询问时，请允许访问本地网络。';
+  }else if(dialogService.teamDownloads){
+    $('cloudLabel').textContent='团队下载码';
+    cloudMessage.textContent=connected?'已解锁原图下载。':'输入管理员提供的团队下载码，即可在这台设备下载原图。';
+  }else if(remoteOriginals){
+    cloudMessage.textContent=connected?'原图服务已连接。':`请输入 ${dialogService.host} 的团队原图访问码。`;
+  }else{
+    cloudMessage.textContent=connected?`已连接，共 ${cloudAssets.length.toLocaleString()} 张素材。`:'请输入团队图库访问码。';
+  }
+}
+function selectDialogService(service){
+  dialogService=service;
+  cloudForm.reset();
+  updateCloudDialog();
 }
 $('cloudAccess').onclick=()=>{
   if(state.busy||!cloudGallery)return;
-  updateCloudDialog();
+  selectDialogService(cloudGallery);
   cloudDialog.showModal();
 };
+$('cloudSwitch').onclick=()=>{
+  if(state.busy)return;
+  pendingCloudAction=null;
+  selectDialogService(dialogService.isAssistant?cloudGallery:visitorHelper());
+};
+$('cloudCopyCode').onclick=async()=>{
+  try{await dialogService.copyCode();cloudMessage.textContent='本机访问码已复制到剪贴板。';}
+  catch{cloudMessage.textContent='复制失败，请检查浏览器的剪贴板权限。';}
+};
 $('cloudClose').onclick=()=>cloudDialog.close();
-let pendingCloudAction=null;
 cloudDialog.addEventListener('close',()=>{cloudForm.reset();pendingCloudAction=null;});
 cloudForm.onsubmit=async event=>{
   event.preventDefault();
-  if(state.busy||cloudGallery.connected)return;
+  const service=dialogService;
+  if(state.busy||service.connected)return;
   $('cloudConnect').disabled=true;
-  const originalsOnly=usingSnapshot&&!cloudGallery.local;
+  const originalsOnly=!service.local&&(usingSnapshot||service.isAssistant);
+  const requested=pendingCloudAction;
   cloudMessage.textContent=originalsOnly?'正在验证原图访问权限…':'正在读取 COS 素材目录…';
   beginTask('正在连接 COS 素材库');
   $('cancelTask').hidden=true;
   try{
     const access=$('cloudCode').value.trim();
-    if(originalsOnly)await cloudGallery.authorize(access);
-    else await updateCloudCatalog(await cloudGallery.catalog(access));
-    const requested=pendingCloudAction;
+    if(originalsOnly)await service.authorize(access);
+    else await updateCloudCatalog(await service.catalog(access));
+    if(!cloudDialog.open||dialogService!==service||pendingCloudAction!==requested){
+      if(originalsOnly)service.disconnect();
+      return;
+    }
     cloudDialog.close();
     if(!originalsOnly){
       selectedFolder=[];
@@ -247,7 +284,7 @@ cloudForm.onsubmit=async event=>{
       state.page=1;
     }
     render();
-    notice(originalsOnly?'原图服务已连接。':`已连接 COS 素材库 · ${cloudAssets.length} 张图片。`);
+    notice(service.isAssistant?'本机助手已连接。':originalsOnly?'原图服务已连接。':`已连接 COS 素材库 · ${cloudAssets.length} 张图片。`);
     if(requested)await runCloudAction(requested.asset,requested.action,requested.label,requested.button);
   }catch(error){cloudMessage.textContent=error.message;}
   finally{
@@ -257,7 +294,7 @@ cloudForm.onsubmit=async event=>{
 };
 $('cloudUsage').onclick=async()=>{
   try{
-    const usage=await cloudGallery.usage();
+    const usage=await dialogService.usage();
     const since=new Date(usage.startedAt).toLocaleString('zh-CN');
     const imported=Number.isInteger(usage.psOriginalReads)?`，为导入 PS 读取原图 ${usage.psOriginalReads} 次`:'';
     cloudMessage.textContent=`${since} 起，尝试读取目录 ${usage.list} 次，尝试读取缩略图来源 ${usage.thumbnail} 次，签发原图链接 ${usage.originalLinks} 次${imported}。实际计费用量见腾讯云控制台。`;
@@ -268,8 +305,8 @@ $('cloudDisconnect').onclick=async()=>{
   beginTask('正在断开 COS 素材库');
   $('cancelTask').hidden=true;
   try{
-    cloudGallery.disconnect();
-    if(!usingSnapshot){
+    dialogService.disconnect();
+    if(dialogService===cloudGallery&&!usingSnapshot&&!dialogService.isAssistant){
       const snapshot=await fetchCosSnapshot();
       await updateCloudCatalog(snapshot||{assets:[],expires:0});
       state.results=state.results.filter(result=>state.assets.some(asset=>asset.id===result.id));
@@ -332,7 +369,7 @@ function openDetail(id){
   actions.replaceChildren();
   actions.hidden=!asset.cloud||!cloudGallery;
   if(asset.cloud&&cloudGallery){
-    if(cloudPhotoshop)actions.append(cloudActionButton(asset,'导入 PS','photoshop'));
+    if(cloudPhotoshop||visitorHelper())actions.append(cloudActionButton(asset,'导入 PS','photoshop'));
     actions.append(cloudActionButton(asset,'下载原图','download'));
   }else if(!asset.cloud){
     download.href=image;
@@ -366,9 +403,10 @@ function cloudActionButton(asset,label,action){
   return button;
 }
 async function runCloudAction(asset,action,label,button){
-  if(!cloudGallery.connected){
+  const service=action==='photoshop'?(visitorHelper()||cloudGallery):cloudGallery;
+  if(!service.connected){
     pendingCloudAction={asset,action,label,button};
-    updateCloudDialog();
+    selectDialogService(service);
     cloudDialog.showModal();
     return;
   }
@@ -382,11 +420,12 @@ async function runCloudAction(asset,action,label,button){
   button.textContent=action==='photoshop'?'正在导入…':'正在获取…';
   try{
     if(action==='photoshop'){
-      const result=await cloudGallery.importToPs(asset.cloudId);
+      if(service.isAssistant&&!service.photoshop)throw new Error('本机助手尚未启用 Photoshop 导入，请在助手中启用后重新连接。');
+      const result=await service.importToPs(asset.cloudId);
       toast('已导入 PS：'+result.documentName+' / '+result.boardName);
       return;
     }
-    const url=await cloudGallery.original(asset.cloudId);
+    const url=await service.original(asset.cloudId);
     const link=document.createElement('a');
     link.href=url;
     link.download=asset.name;
@@ -434,7 +473,7 @@ $('renameFolderForm').onsubmit=e=>{
 $('refresh').onclick=async()=>{if(state.busy)return;beginTask('刷新素材库');$('cancelTask').hidden=true;try{
   sharedGallery=await fetchSharedGallery();
   const sync=cloudGallery?.connected&&cloudCanSync;
-  if(usingSnapshot||!cloudGallery?.connected){
+  if(usingSnapshot||cloudGallery?.isAssistant||!cloudGallery?.connected){
     const snapshot=await fetchCosSnapshot();
     if(usingSnapshot&&!snapshot)throw new Error('网站缩略图库暂时无法读取，请稍后重试。');
     await updateCloudCatalog(snapshot||{assets:[],expires:0});
