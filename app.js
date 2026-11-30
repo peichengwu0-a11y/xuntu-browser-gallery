@@ -218,6 +218,7 @@ let dialogService=null,pendingCloudAction=null;
 function updateCloudDialog() {
   const connected=dialogService.connected;
   const remoteOriginals=!dialogService.local&&!dialogService.isAssistant;
+  $('helperSetup').hidden=!dialogService.isAssistant||connected;
   $('cloudTitle').textContent=dialogService.isAssistant?'本机寻图助手':remoteOriginals?'原图服务':'COS 素材库';
   $('cloudLabel').textContent=dialogService.isAssistant?'本机助手访问码':remoteOriginals?'原图服务访问码':'访问码';
   $('cloudConnect').textContent=dialogService.isAssistant?'连接本机助手':remoteOriginals?'连接原图服务':'连接图库';
@@ -228,7 +229,7 @@ function updateCloudDialog() {
   for(const id of ['cloudUsage','cloudDisconnect'])$(id).hidden=!connected;
   if(dialogService.teamDownloads)$('cloudUsage').hidden=true;
   if(dialogService.isAssistant){
-    cloudMessage.textContent=connected?'本机助手已连接。':'请启动这台电脑的寻图助手。在本机寻图的「COS 素材库」中点击「复制本机访问码」，粘贴到这里。浏览器询问时，请允许访问本地网络。';
+    cloudMessage.textContent=connected?'本机助手已连接。':'启动助手，输入团队下载码，再把窗口显示的本机访问码粘贴到这里。已连接本机图库的用户也可在「COS 素材库」中复制本机访问码。浏览器询问时，请允许访问本地网络。';
   }else if(dialogService.teamDownloads){
     $('cloudLabel').textContent='团队下载码';
     cloudMessage.textContent=connected?'已解锁原图下载。':'输入管理员提供的团队下载码，即可在这台设备下载原图。';
