@@ -101,7 +101,7 @@ function render(){
         const actions=document.createElement('div');
         actions.className='cos-asset-actions';
         if(cloudPhotoshop||visitorHelper()?.connected&&visitorHelper().photoshop)actions.append(cloudActionButton(a,'导入 PS','photoshop'));
-        actions.append(cloudActionButton(a,'下载原图','download'));
+        appendTransfers(actions,a);
         body.append(actions);
       }
     }
@@ -324,7 +324,7 @@ function openDetail(id){
   actions.hidden=!asset.cloud||!cloudGallery;
   if(asset.cloud&&cloudGallery){
     if(cloudPhotoshop||visitorHelper()?.connected&&visitorHelper().photoshop)actions.append(cloudActionButton(asset,'导入 PS','photoshop'));
-    actions.append(cloudActionButton(asset,'下载原图','download'));
+    appendTransfers(actions,asset);
   }else if(!asset.cloud){
     download.href=image;
     download.download=asset.name.replace(/\.[^.]+$/,'')+'.jpg';
@@ -341,6 +341,80 @@ function openDetail(id){
   $('detail').showModal();
 }
 const activeCloudActions=new Set();
+
+async function clipboardImage(id){
+  const url=await publicDownloads.original(id);
+  const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(60000)});
+  if(!response.ok)throw Error('读取原图失败');
+  const blob=await response.blob();
+  if(blob.type==='image/png')return blob;
+  const bitmap=await createImageBitmap(blob);
+  try{
+    const canvas=document.createElement('canvas');
+    canvas.width=bitmap.width;
+    canvas.height=bitmap.height;
+    canvas.getContext('2d').drawImage(bitmap,0,0);
+    return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('图片过大')),'image/png'));
+  }finally{bitmap.close();}
+}
+
+let preparingLinks;
+function appendTransfers(actions,asset){
+  if(cloudGallery?.teamDownloads){
+    const copy=document.createElement('button'),drag=document.createElement('button');
+    copy.type=drag.type='button';
+    copy.className='primary';
+    copy.textContent='复制原图';
+    copy.title='复制原尺寸图片，在 PS 文档中按 Ctrl+V';
+    copy.onclick=async()=>{
+      if(!navigator.clipboard?.write||!window.ClipboardItem)return toast('请使用新版 Edge 或 Chrome，或下载原图。');
+      copy.disabled=true;
+      copy.textContent='复制中…';
+      try{
+        await navigator.clipboard.write([new ClipboardItem({'image/png':clipboardImage(asset.cloudId)})]);
+        toast('已复制原图，请在 PS 文档中按 Ctrl+V');
+      }catch{
+        toast('复制失败，请保持网页在前台并允许剪贴板操作，或下载原图。');
+      }finally{copy.disabled=false;copy.textContent='复制原图';}
+    };
+    drag.textContent='拖到 PS';
+    drag.className='secondary';
+    drag.style.cursor='grab';
+    drag.draggable=true;
+    drag.title='按住此按钮拖到 PS，若无法放入请用复制原图';
+    let href,expires;
+    async function prepare(){
+      try{
+        if(!publicGrants||publicGrants.expires<Date.now()+60000){
+          preparingLinks??=publicDownloads.original(asset.cloudId).finally(()=>{preparingLinks=null;});
+          await preparingLinks;
+        }
+        href=await publicDownloads.original(asset.cloudId);
+        expires=publicGrants.expires;
+      }catch{href=null;}
+    }
+    drag.onpointerenter=drag.onfocus=prepare;
+    drag.onclick=()=>toast(drag.title);
+    drag.ondragstart=e=>{
+      if(!href||expires<Date.now()+5000){
+        e.preventDefault();
+        toast('正在准备原图链接，请稍后重新拖动');
+        prepare();
+        return;
+      }
+      const name=asset.name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_');
+      const mime=({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',tif:'image/tiff',tiff:'image/tiff'})[name.split('.').pop().toLowerCase()]||'application/octet-stream';
+      e.dataTransfer.effectAllowed='copy';
+      e.dataTransfer.setData('DownloadURL',mime+':'+name+':'+href);
+    };
+    drag.ondragend=e=>{
+      if(e.dataTransfer.dropEffect==='none')toast('若 PS 未接收，请点「复制原图」，再到 PS 按 Ctrl+V');
+    };
+    actions.append(copy,drag);
+  }
+  actions.append(cloudActionButton(asset,'下载原图','download'));
+}
+
 function cloudActionButton(asset,label,action){
   const button=document.createElement('button');
   button.type='button';
