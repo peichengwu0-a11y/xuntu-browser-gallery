@@ -161,6 +161,8 @@ async function updateCloudCatalog(catalog) {
   for(const [id,entry] of cloudFeatures)if(versions.get(id)!==entry.version)cloudFeatures.delete(id);
   for(const asset of cloudAssets)asset.features=cloudFeatures.get(asset.id)?.features;
   await reloadAssets();
+  libraryLoading=false;
+  render();
   await syncIndex();
 }
 
