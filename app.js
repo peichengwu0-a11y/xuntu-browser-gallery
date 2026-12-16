@@ -62,7 +62,7 @@ function render(){
   const list=filtered(),pages=Math.max(1,Math.ceil(list.length/pageSize));state.page=Math.min(state.page,pages);
   const current=list.slice((state.page-1)*pageSize,state.page*pageSize);
   $('count').textContent=visibleAssets().length.toLocaleString();$('resultCount').textContent=state.results.length;
-  $('cloudAccess').hidden=state.manage||!cloudGallery;
+  $('cloudAccess').hidden=state.manage||!cloudGallery||!!cloudGallery.teamDownloads;
   let accessLabel='连接 COS 素材库';
   if(cloudGallery?.isAssistant)accessLabel=cloudGallery.connected?'本机助手已连接':'连接本机助手';
   else if(usingSnapshot&&!cloudGallery?.local)accessLabel=cloudGallery?.connected?'原图访问已连接':'连接原图服务';
@@ -240,7 +240,7 @@ function updateCloudDialog() {
   $('cloudTitle').textContent=dialogService.isAssistant?'本机寻图助手':remoteOriginals?'原图服务':'COS 素材库';
   $('cloudLabel').textContent=dialogService.isAssistant?'本机助手访问码':remoteOriginals?'原图服务访问码':'访问码';
   $('cloudConnect').textContent=dialogService.isAssistant?'连接本机助手':remoteOriginals?'连接原图服务':'连接图库';
-  $('cloudSwitch').hidden=!cloudGallery?.visitorHelper;
+  $('cloudSwitch').hidden=cloudGallery?.teamDownloads||!cloudGallery?.visitorHelper;
   $('cloudSwitch').textContent=dialogService.isAssistant?'切换到原图服务':'切换到本机助手';
   $('cloudCopyCode').hidden=!dialogService.canCopyCode;
   for(const id of ['cloudCode','cloudLabel','cloudConnect'])$(id).hidden=connected;
@@ -421,8 +421,26 @@ function cloudActionButton(asset,label,action){
   button.onclick=()=>runCloudAction(asset,action,label,button);
   return button;
 }
+let publicGrants;
+const publicDownloads={
+  connected:true,
+  async original(id){
+    if(!publicGrants || publicGrants.expires<Date.now()+60000){
+      const response=await fetch('https://raw.githubusercontent.com/peichengwu0-a11y/xuntu-browser-gallery/download-grants/public-originals.gz',{
+        credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(25000)
+      });
+      if(!response.ok)throw Error('暂时无法获取下载链接，请稍后再试。');
+      const data=await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+      if(!(data.expires>Date.now()))throw Error('原图下载链接已过期，请联系管理员续期。');
+      publicGrants=data;
+    }
+    const url=new URL(publicGrants.urls[id]);
+    if(url.origin!=='https://lorealmu-1540091546.cos.ap-guangzhou.myqcloud.com'||url.username||url.password)throw Error('原图地址无效。');
+    return url.href;
+  }
+};
 async function runCloudAction(asset,action,label,button){
-  const service=action==='photoshop'?(visitorHelper()||cloudGallery):cloudGallery;
+  const service=action==='photoshop'?(visitorHelper()||cloudGallery):(cloudGallery.teamDownloads?publicDownloads:cloudGallery);
   if(!service.connected){
     pendingCloudAction={asset,action,label,button};
     selectDialogService(service);

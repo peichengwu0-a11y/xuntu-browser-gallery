@@ -1,4 +1,4 @@
-// Run only on the owner's machine. GitHub receives AES-GCM ciphertext.
+// Run only on the owner's machine. Publish expiring read links for the website catalog only.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -34,6 +34,11 @@ async function renew(){
   const tree=JSON.parse(run([repo+'/git/trees/'+branch]));
   const old=tree.tree.find(e=>e.path===file);
   run(['--method','PUT',repo+'/contents/'+file,'--input','-'],JSON.stringify({branch,message:'Renew encrypted download grants',sha:old?.sha,content:data.toString('base64')}));
+  const publicFile='public-originals.gz';
+  run(['--method','PUT',repo+'/contents/'+publicFile,'--input','-'],JSON.stringify({
+    branch,message:'Refresh public catalog downloads',sha:tree.tree.find(e=>e.path===publicFile)?.sha,
+    content:gzipSync(JSON.stringify({expires,urls})).toString('base64')
+  }));
   console.log('Renewed '+assets.length+' download grants through '+new Date(expires).toISOString());
 }
 renew().catch(e=>{console.error('Renewal failed:',e.status||e.code||e.name);process.exitCode=1;});
