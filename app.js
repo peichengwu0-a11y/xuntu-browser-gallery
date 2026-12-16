@@ -4,14 +4,14 @@ import {assetBlob} from './shared-gallery.js';
 import {createCosGallery,fetchCosSnapshot} from './cos-gallery.js?v=20261216-cos';
 import {buildFolders,folderKey,inFolder,assetFolders,commonDirectory,folderName,cleanFolderNames,validFolders} from './folders.js?v=20261014-fluid';
 const $=id=>document.getElementById(id),state={assets:[],results:[],view:'all',manage:false,page:1,selected:new Set(),query:null,queryKey:0,quickReady:false,busy:false,ready:false,cancelled:false,detail:null};
-const pageSize=36,worker=new Worker(new URL('./search-worker.js?v=20261014-fluid',import.meta.url)),pending=new Map();
+const pageSize=36,worker=new Worker(new URL('./search-worker.js?v=20261216-index',import.meta.url)),pending=new Map();
 let cloudGallery=null, cloudAssets=[], cloudExpires=0, cloudIndexAbort=null;
 let cloudPhotoshop=false;
 let cloudCanSync=false;
 let usingSnapshot=false;
 function visitorHelper(){return cloudGallery?.isAssistant?cloudGallery:cloudGallery?.visitorHelper;}
 let libraryLoading=true;
-const cloudFeatures=new Map();
+
 let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,waitingQuery=null,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
 const FOLDER_NAMES_KEY='tuji-folder-names-v1';let folderNames={},renamingFolder=null;
 try{folderNames=cleanFolderNames(JSON.parse(localStorage.getItem(FOLDER_NAMES_KEY)||'{}'));}catch{}
@@ -62,7 +62,7 @@ function render(){
   const list=filtered(),pages=Math.max(1,Math.ceil(list.length/pageSize));state.page=Math.min(state.page,pages);
   const current=list.slice((state.page-1)*pageSize,state.page*pageSize);
   $('count').textContent=visibleAssets().length.toLocaleString();$('resultCount').textContent=state.results.length;
-  $('cloudAccess').hidden=state.manage||!cloudGallery||!!cloudGallery.teamDownloads;
+  $('cloudAccess').hidden=state.manage||!cloudGallery||!!cloudGallery.teamDownloads||cloudGallery.isAssistant;
   let accessLabel='连接 COS 素材库';
   if(cloudGallery?.isAssistant)accessLabel=cloudGallery.connected?'本机助手已连接':'连接本机助手';
   else if(usingSnapshot&&!cloudGallery?.local)accessLabel=cloudGallery?.connected?'原图访问已连接':'连接原图服务';
@@ -100,7 +100,7 @@ function render(){
       if(cloudGallery){
         const actions=document.createElement('div');
         actions.className='cos-asset-actions';
-        if(cloudPhotoshop||visitorHelper())actions.append(cloudActionButton(a,'导入 PS','photoshop'));
+        if(cloudPhotoshop||visitorHelper()?.connected&&visitorHelper().photoshop)actions.append(cloudActionButton(a,'导入 PS','photoshop'));
         actions.append(cloudActionButton(a,'下载原图','download'));
         body.append(actions);
       }
@@ -121,7 +121,17 @@ function render(){
 function updateSelection(current=filtered().slice((state.page-1)*pageSize,state.page*pageSize)){
   const n=current.filter(a=>state.selected.has(a.id)).length;$('selectPage').checked=current.length>0&&n===current.length;$('selectPage').indeterminate=n>0&&n<current.length;$('selectPage').disabled=!current.length||state.busy;$('selectedCount').textContent=`已选 ${state.selected.size} 张`;$('deleteSelected').disabled=!state.selected.size||state.busy;
 }
-async function syncIndex(){await rpc('init',{records:state.assets.map(a=>({id:a.id,features:a.features,imageUrl:a.imageUrl,blob:a.blob})),shared:null},progress);}
+async function syncIndex(){
+  let shared=null;
+  if(usingSnapshot){
+    const base=new URL('./cos-index/',import.meta.url);
+    const res=await fetch(new URL('index.json',base),{cache:'no-cache'});
+    if(!res.ok)throw Error('索引读取失败，请刷新素材库。');
+    const {count,shards}=await res.json();
+    if(count!==cloudAssets.length)throw Error('索引和图库版本不一致，请刷新。');
+    shared={version:shards.join(','),shards:shards.map(name=>({url:new URL(name,base).href}))};
+  }
+  await rpc('init',{records:state.assets.map(a=>({id:a.id,features:a.features,imageUrl:a.imageUrl,blob:a.blob})),shared},progress);}
 function sortAssets(assets){return assets.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})||a.path.localeCompare(b.path));}
 async function reloadAssets(){state.assets=sortAssets([...cloudAssets]);}
 async function load(){
@@ -157,48 +167,10 @@ async function updateCloudCatalog(catalog) {
   cloudAssets=catalog.assets;
   cloudPhotoshop=Boolean(catalog.photoshop);
   cloudCanSync=Boolean(catalog.canSync);
-  const versions=new Map(cloudAssets.map(asset=>[asset.id,asset.version]));
-  for(const [id,entry] of cloudFeatures)if(versions.get(id)!==entry.version)cloudFeatures.delete(id);
-  for(const asset of cloudAssets)asset.features=cloudFeatures.get(asset.id)?.features;
   await reloadAssets();
   libraryLoading=false;
   render();
   await syncIndex();
-}
-
-async function prepareCloudIndex() {
-  if(!cloudAssets.length)return 0;
-  if(!usingSnapshot&&cloudExpires-Date.now()<60_000)await updateCloudCatalog(await cloudGallery.catalog());
-  const remaining=cloudAssets.filter(asset=>!asset.features);
-  if(!remaining.length)return 0;
-
-  const controller=new AbortController();
-  cloudIndexAbort=controller;
-  let cursor=0, done=0, skipped=0;
-  progress(0,`建立 COS 缩略图索引 0 / ${remaining.length}`);
-  async function indexBatch() {
-    while(cursor<remaining.length&&!state.cancelled){
-      const asset=remaining[cursor++];
-      try{
-        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]);
-        const response=await fetch(asset.imageUrl,{signal,referrerPolicy:'no-referrer',mode:'cors'});
-        if(!response.ok)throw new Error('缩略图读取失败');
-        const features=await rpc('features',{blob:await response.blob()});
-        cloudFeatures.set(asset.id,{version:asset.version,features});
-        asset.features=features;
-      }catch{skipped++;}
-      done++;
-      progress(done/remaining.length*100,`建立 COS 缩略图索引 ${done} / ${remaining.length}`);
-    }
-  }
-  try{
-    await Promise.all([indexBatch(),indexBatch(),indexBatch()]);
-  }finally{
-    cloudIndexAbort=null;
-    await syncIndex();
-  }
-  if(state.cancelled)throw new Error('检索已取消。');
-  return skipped;
 }
 
 async function renewVisibleCloudGallery(){
@@ -326,10 +298,9 @@ async function search(mode='quick'){
   if(!state.query||state.busy)return;if(!state.assets.length){notice('请先刷新 COS 素材库。',true);return;}if(!state.ready){notice('检索引擎正在准备，请稍候。');return;}
   const full=mode==='full';if(mode==='quick'){$('fullSearch').hidden=true;state.quickReady=false;}
   beginTask(full?'全库精细匹配':mode==='quick'?'快速查找素材':'LightGlue 精细匹配','图片在当前浏览器中比对…');notice('');
-  try{const skipped=await prepareCloudIndex();const result=await rpc('search',{blob:state.query,queryKey:state.queryKey,mode,full},progress);state.results=result.results;state.quickReady=!result.reason;state.view='results';state.page=1;$('filter').value='';render();
+  try{const result=await rpc('search',{blob:state.query,queryKey:state.queryKey,mode,full},progress);state.results=result.results;state.quickReady=!result.reason;state.view='results';state.page=1;$('filter').value='';render();
     notice(result.reason||(mode==='quick'?`快速匹配：比对 ${result.candidates} / ${result.total} 张素材，用时 ${result.seconds.toFixed(1)} 秒，找到 ${result.results.length} 个候选。没有找到或结果不满意，可点击“LightGlue 精细匹配”。`:`LightGlue-ONNX · ${result.provider}：比对 ${result.candidates} / ${result.total} 张素材，用时 ${result.seconds.toFixed(1)} 秒，找到 ${result.results.length} 个候选。${full?'':'可进行全库精细匹配以核对未进入候选集的图片。'}`));
     $('fullSearch').hidden=mode==='quick'||full||Boolean(result.reason);
-    if(skipped)$('status').textContent+=` · ${skipped} 张 COS 缩略图读取失败，本次已跳过。`;
   }catch(error){notice(error.message,true);}finally{endTask();}
 }
 function useQuery(file){if(!file)return;if(file.size>15*1024*1024){notice('查询图片不能超过 15 MB。',true);return;}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){notice('请选择 JPG、PNG 或 WebP 图片。',true);return;}if(!state.ready){waitingQuery=file;notice('截图已接收，图库准备好后会自动查找。');return;}if(state.busy){notice('正在处理素材，请稍后重新粘贴图片。',true);return;}
@@ -352,7 +323,7 @@ function openDetail(id){
   actions.replaceChildren();
   actions.hidden=!asset.cloud||!cloudGallery;
   if(asset.cloud&&cloudGallery){
-    if(cloudPhotoshop||visitorHelper())actions.append(cloudActionButton(asset,'导入 PS','photoshop'));
+    if(cloudPhotoshop||visitorHelper()?.connected&&visitorHelper().photoshop)actions.append(cloudActionButton(asset,'导入 PS','photoshop'));
     actions.append(cloudActionButton(asset,'下载原图','download'));
   }else if(!asset.cloud){
     download.href=image;
@@ -405,6 +376,7 @@ const publicDownloads={
 };
 async function runCloudAction(asset,action,label,button){
   const service=action==='photoshop'?(visitorHelper()||cloudGallery):(cloudGallery.teamDownloads?publicDownloads:cloudGallery);
+  if(!service.connected&&action==="photoshop"){toast("请下载原图后拖入 PS 文档。");return;}
   if(!service.connected){
     pendingCloudAction={asset,action,label,button};
     selectDialogService(service);
@@ -433,6 +405,7 @@ async function runCloudAction(asset,action,label,button){
     link.rel='noreferrer';
     document.body.append(link);
     link.click();
+    if(!visitorHelper()?.connected)toast("下载完成后，按 Ctrl+J 将原图拖入 PS 文档。");
     link.remove();
   }catch(error){toast(error.message);}
   finally{

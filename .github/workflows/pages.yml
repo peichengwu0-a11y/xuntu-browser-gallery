@@ -36,6 +36,7 @@ jobs:
           cp cos-config.json _site/
           cp download-access.js _site/
           cp -r vendor _site/vendor
+          cp -r cos-index _site/cos-index
           node scripts/site-previews.cjs stage _site/cos-snapshot
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4

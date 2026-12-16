@@ -32,12 +32,13 @@ function unpack(bytes){
 async function onlineIndices(shared,id){
   if(!shared)return [];
   if(shared.version===sharedVersion)return sharedRecords;
-  const loaded=[];
-  for(let i=0;i<shared.shards.length;i++){
-    const response=await fetch(shared.shards[i].url);if(!response.ok)throw new Error('共享图库索引下载失败。');
-    const stream=response.body.pipeThrough(new DecompressionStream('gzip')),bytes=new Uint8Array(await new Response(stream).arrayBuffer());
-    loaded.push(...unpack(bytes));self.postMessage({id,progress:(i+1)/shared.shards.length*100,note:`正在加载共享检索索引 ${i+1} / ${shared.shards.length}`});await tick();
-  }
+  const chunks=await Promise.all(shared.shards.map(async shard=>{
+    const response=await fetch(shard.url,{cache:'force-cache'});
+    if(!response.ok)throw Error('搜图索引下载失败，请刷新素材库。');
+    const stream=response.body.pipeThrough(new DecompressionStream('gzip'));
+    return unpack(new Uint8Array(await new Response(stream).arrayBuffer()));
+  }));
+  const loaded=chunks.flat();
   sharedRecords=loaded;sharedVersion=shared.version;return sharedRecords;
 }
 async function neuralIndex(shared,id){
@@ -59,7 +60,7 @@ self.onmessage=async({data})=>{
   if(data.type==='cancel'){cancelled=true;return;}
   const {id,type}=data;
   try {
-    if(type==='init'){featureCache.clear();lastQuick=null;configuredShared=data.shared;await ready;const online=await onlineIndices(data.shared,id),wanted=new Set(data.records.map(r=>r.id)),merged=new Map(online.filter(r=>wanted.has(r.id)).map(r=>[r.id,r]));for(const r of data.records){if(r.features?.descriptors)merged.set(r.id,r);const target=merged.get(r.id);if(target)Object.assign(target,{blob:r.blob,imageUrl:r.imageUrl});}records=[...merged.values()];lookup=Vision.buildLookup(records);self.postMessage({id,result:true});}
+    if(type==='init'){featureCache.clear();lastQuick=null;configuredShared=data.shared;await ready;const online=await onlineIndices(data.shared,id),wanted=new Set(data.records.map(r=>r.id)),merged=new Map(online.filter(r=>wanted.has(r.id)).map(r=>[r.id,r]));for(const r of data.records){if(r.features?.descriptors)merged.set(r.id,r);const target=merged.get(r.id);if(target)Object.assign(target,{blob:r.blob,imageUrl:r.imageUrl});}if(data.shared && merged.size!==wanted.size)throw Error('索引不完整，请刷新素材库。');records=[...merged.values()];lookup=Vision.buildLookup(records);self.postMessage({id,result:true});}
     if(type==='features') self.postMessage({id,result:await feature(data.blob)});
     if(type==='search') {
       cancelled=false;const cv=await ready,start=performance.now(),cached=lastQuick?.key===data.queryKey?lastQuick:null,query=cached?.query||await feature(data.blob);
