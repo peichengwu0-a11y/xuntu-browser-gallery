@@ -1,7 +1,7 @@
-import {allAssets,putAssets,removeAssets,hiddenIds} from './db.js';
-import {readBundle,exportBundle,imageRecord,validCch} from './bundle.js?v=20261014-fluid';
-import {fetchSharedGallery,assetBlob} from './shared-gallery.js';
-import {createCosGallery,fetchCosSnapshot} from './cos-gallery.js?v=20261130-team-originals';
+import {putAssets,removeAssets} from './db.js';
+import {exportBundle,validCch} from './bundle.js?v=20261014-fluid';
+import {assetBlob} from './shared-gallery.js';
+import {createCosGallery,fetchCosSnapshot} from './cos-gallery.js?v=20261216-cos';
 import {buildFolders,folderKey,inFolder,assetFolders,commonDirectory,folderName,cleanFolderNames,validFolders} from './folders.js?v=20261014-fluid';
 const $=id=>document.getElementById(id),state={assets:[],results:[],view:'all',manage:false,page:1,selected:new Set(),query:null,queryKey:0,quickReady:false,busy:false,ready:false,cancelled:false,detail:null};
 const pageSize=36,worker=new Worker(new URL('./search-worker.js?v=20261014-fluid',import.meta.url)),pending=new Map();
@@ -12,7 +12,7 @@ let usingSnapshot=false;
 function visitorHelper(){return cloudGallery?.isAssistant?cloudGallery:cloudGallery?.visitorHelper;}
 let libraryLoading=true;
 const cloudFeatures=new Map();
-let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,sharedGallery=null,waitingQuery=null,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
+let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,waitingQuery=null,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
 const FOLDER_NAMES_KEY='tuji-folder-names-v1';let folderNames={},renamingFolder=null;
 try{folderNames=cleanFolderNames(JSON.parse(localStorage.getItem(FOLDER_NAMES_KEY)||'{}'));}catch{}
 function saveFolderNames(names){const clean=cleanFolderNames(names);localStorage.setItem(FOLDER_NAMES_KEY,JSON.stringify(clean));folderNames=clean;}
@@ -26,12 +26,12 @@ function toast(text){const el=$('toast');($('detail').open?$('detail'):document.
 function progress(value,note){$('progress').value=value;if(note)$('taskNote').textContent=note;}
 function beginTask(title,note=''){state.busy=true;state.cancelled=false;$('task').hidden=false;$('taskTitle').textContent=title;$('taskNote').textContent=note;progress(0);$('cancelTask').hidden=false;$('cancelTask').disabled=false;updateButtons();}
 function endTask(){state.busy=false;$('task').hidden=true;updateButtons();}
-function updateButtons(){for(const id of ['importButton','addImages','emptyImport','searchAgain','refineSearch','fullSearch','exportButton','deleteSelected','confirmDelete','allView','resultsView','refresh'])$(id).disabled=state.busy||(!state.ready&&['searchAgain','refineSearch','fullSearch'].includes(id))||(id==='resultsView'&&!state.query)||(id==='deleteSelected'&&!state.selected.size);$('refineSearch').hidden=!state.quickReady;for(const button of document.querySelectorAll('#folderTree button'))button.disabled=state.busy||button.getAttribute('aria-hidden')==='true';}
+function updateButtons(){for(const id of ['searchAgain','refineSearch','fullSearch','exportButton','deleteSelected','confirmDelete','allView','resultsView','refresh'])$(id).disabled=state.busy||(!state.ready&&['searchAgain','refineSearch','fullSearch'].includes(id))||(id==='resultsView'&&!state.query)||(id==='deleteSelected'&&!state.selected.size);$('refineSearch').hidden=!state.quickReady;for(const button of document.querySelectorAll('#folderTree button'))button.disabled=state.busy||button.getAttribute('aria-hidden')==='true';}
 async function copy(text){if(!text){toast('此素材尚未填写路径。');return;}try{await navigator.clipboard.writeText(text);toast('路径已复制。');}catch{notice('自动复制失败，请在素材详情中选中路径手动复制。',true);}}
 const visibleAssets=()=>state.manage?state.assets.filter(asset=>!asset.cloud):state.assets;
 function filtered(){const q=$('filter').value.trim().toLowerCase();const list=state.view==='results'?state.results.map(r=>{const a=state.assets.find(a=>a.id===r.id);return a?{...a,evidence:r}:null;}).filter(Boolean):visibleAssets();return list.filter(a=>(state.view==='results'||inFolder(a,selectedFolder,folderModel.base))&&(a.name+' '+a.path+' '+a.shared).toLowerCase().includes(q));}
 function renderFolders(){
-  folderModel=buildFolders(visibleAssets(),commonDirectory(sharedGallery?.assets||[]));const container=$('folderTree');container.replaceChildren();
+  folderModel=buildFolders(visibleAssets(),[]);const container=$('folderTree');container.replaceChildren();
   const choose=parts=>{if(state.busy)return;selectedFolder=parts;state.view='all';state.page=1;state.selected.clear();$('filter').value='';render();};
   const row=(name,parts,count,depth,node)=>{
     if(parts.length)name=folderName(parts,folderNames);
@@ -69,9 +69,9 @@ function render(){
   else if(cloudGallery?.connected)accessLabel=`COS 素材库 · ${cloudAssets.length.toLocaleString()} 张`;
   $('cloudAccess').textContent=accessLabel;
   $('cloudAccess').classList.toggle('is-connected',Boolean(cloudGallery?.connected));
-  $('libraryTab').classList.toggle('active',!state.manage);$('manageTab').classList.toggle('active',state.manage);
-  $('libraryTab').setAttribute('aria-pressed',String(!state.manage));$('manageTab').setAttribute('aria-pressed',String(state.manage));
-  $('management').hidden=!state.manage;$('importActions').hidden=!state.manage;$('viewTitle').textContent=state.manage?'素材管理':state.view==='results'?'查找结果':folderName(selectedFolder,folderNames);
+  $('libraryTab').classList.toggle('active',!state.manage);
+  $('libraryTab').setAttribute('aria-pressed',String(!state.manage));
+  $('management').hidden=!state.manage;$('viewTitle').textContent=state.manage?'素材管理':state.view==='results'?'查找结果':folderName(selectedFolder,folderNames);
   $('viewKicker').textContent=libraryLoading&&!list.length?'正在读取素材库…':state.manage?`${list.length} 张素材 · 仅管理当前浏览器`:state.view==='results'?`${list.length} 个候选 · 请核对画面与文字版本`:selectedFolder.length?`${displayFolderPath(selectedFolder)} · ${list.length} 张图片`:`${list.length.toLocaleString()} 张图片`;
   $('allView').classList.toggle('active',state.view==='all');$('resultsView').classList.toggle('active',state.view==='results');
   $('allView').setAttribute('aria-selected',String(state.view==='all'));$('resultsView').setAttribute('aria-selected',String(state.view==='results'));
@@ -112,9 +112,8 @@ function render(){
   $('grid').setAttribute('aria-busy',String(libraryLoading));
   $('empty').hidden=libraryLoading||list.length>0;
   $('pagination').hidden=!list.length;
-  $('emptyImport').hidden=state.assets.length>0;
-  $('emptyTitle').textContent=!state.assets.length?'建立你的第一份素材库':state.view==='results'?'没有找到足够匹配的素材':'没有匹配的素材';
-  $('emptyNote').textContent=!state.assets.length?'导入拾盘 ZIP 素材包，或添加本地图片。之后就能用截图找回素材。':state.view==='results'?'点击“LightGlue 精细匹配”继续查找，或换一张更清晰的截图。':'换一个名称或路径试试。';
+  $('emptyTitle').textContent=!state.assets.length?'暂未读取到 COS 素材':state.view==='results'?'没有找到足够匹配的素材':'没有匹配的素材';
+  $('emptyNote').textContent=!state.assets.length?'请检查网络后点击“刷新素材库”。':state.view==='results'?'点击“LightGlue 精细匹配”继续查找，或换一张更清晰的截图。':'换一个名称或路径试试。';
   $('summary').textContent=`共 ${state.assets.length.toLocaleString()} 张 · 当前视图 ${list.length.toLocaleString()} 张`;
   $('pageInfo').textContent=`${state.page} / ${pages}`;$('prev').disabled=state.page===1;$('next').disabled=state.page===pages;
   updateSelection(current);updateButtons();
@@ -122,14 +121,11 @@ function render(){
 function updateSelection(current=filtered().slice((state.page-1)*pageSize,state.page*pageSize)){
   const n=current.filter(a=>state.selected.has(a.id)).length;$('selectPage').checked=current.length>0&&n===current.length;$('selectPage').indeterminate=n>0&&n<current.length;$('selectPage').disabled=!current.length||state.busy;$('selectedCount').textContent=`已选 ${state.selected.size} 张`;$('deleteSelected').disabled=!state.selected.size||state.busy;
 }
-async function syncIndex(){await rpc('init',{records:state.assets.map(a=>({id:a.id,features:a.features,imageUrl:a.imageUrl,blob:a.blob})),shared:sharedGallery?{version:sharedGallery.version,shards:sharedGallery.shards,lightglue:sharedGallery.lightglue}:null},progress);}
+async function syncIndex(){await rpc('init',{records:state.assets.map(a=>({id:a.id,features:a.features,imageUrl:a.imageUrl,blob:a.blob})),shared:null},progress);}
 function sortAssets(assets){return assets.sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true})||a.path.localeCompare(b.path));}
-async function reloadAssets(){const overrides=await allAssets(),hidden=await hiddenIds(),merged=new Map((sharedGallery?.assets||[]).map(a=>[a.id,a]));for(const a of overrides)merged.set(a.id,{...merged.get(a.id),...a});state.assets=sortAssets([...merged.values()].filter(a=>!hidden.has(a.id)).concat(cloudAssets));}
+async function reloadAssets(){state.assets=sortAssets([...cloudAssets]);}
 async function load(){
-  [sharedGallery,cloudGallery]=await Promise.all([
-    fetchSharedGallery(),
-    createCosGallery().catch(error=>{console.warn(error.message);return null;})
-  ]);
+  cloudGallery=await createCosGallery().catch(error=>{console.warn(error.message);return null;});
   const helper=cloudGallery?.visitorHelper;
   if(helper){
     const launch=/^#xuntu=([A-Za-z0-9_-]{43})$/.exec(location.hash);
@@ -148,26 +144,11 @@ async function load(){
       }
     }
   }
-  const reconnect=cloudGallery?.local&&cloudGallery.canResume;
-  let message='';
-  if(reconnect||sharedGallery){
-    beginTask(reconnect?'正在恢复 COS 素材库':'准备共享素材库');
-    $('cancelTask').hidden=true;
-  }
-  try{
-    let catalog;
-    if(reconnect){
-      try{catalog=await cloudGallery.catalog();}
-      catch(error){message='COS 未能自动连接。'+error.message;}
-    }
-    if(!catalog){
-      try{catalog=await fetchCosSnapshot();}
-      catch(error){message=[message,error.message].filter(Boolean).join(' ');}
-    }
-    await updateCloudCatalog(catalog||{assets:[],expires:0});
-    state.ready=true;
-  }finally{endTask();}
-  return message;
+  const snapshot=await fetchCosSnapshot();
+  if(!snapshot)throw Error('COS 缩略图库暂时无法读取，请刷新重试。');
+  await updateCloudCatalog(snapshot);
+  state.ready=true;
+  return '';
 }
 
 async function updateCloudCatalog(catalog) {
@@ -339,27 +320,8 @@ $('cloudDisconnect').onclick=async()=>{
   }catch(error){cloudMessage.textContent=error.message;}
   finally{endTask();}
 };
-async function importRecords(records,skipped=0,partial=false){
-  const existing=new Map(state.assets.map(a=>[a.id,a])),prepared=new Map();let damaged=0;
-  for(let i=0;i<records.length;i++){
-    if(state.cancelled)throw new Error('导入已取消，图库未写入。');
-    const record=records[i];
-    progress(i/records.length*100,`建立图片索引 ${i+1} / ${records.length}`);
-    try{record.features=await rpc('features',{blob:record.blob});const old=existing.get(record.id);if(old)record.cch=record.cch||old.cch;prepared.set(record.id,record);}catch(error){damaged++;console.warn('跳过无效图片',record.name,error.message);}
-  }
-  if(state.cancelled)throw new Error('导入已取消，图库未写入。');
-  if(!prepared.size)throw new Error(`没有可导入的有效图片。跳过 ${skipped+damaged} 条。`);
-  progress(100,'保存到当前浏览器…');$('cancelTask').hidden=true;
-  await putAssets([...prepared.values()]);
-  const added=[...prepared.keys()].filter(id=>!existing.has(id)).length;
-  await reloadAssets();await syncIndex();state.page=1;state.view='all';render();
-  navigator.storage?.persist?.().catch(()=>{});
-  notice(`导入完成：新增 ${added} 张，更新 ${prepared.size-added} 张，跳过 ${skipped+damaged} 条。${partial?'素材包是中途停止扫描的部分结果。':''}`);
-}
-async function importZip(file){if(!file||state.busy)return;beginTask('导入素材包','正在读取清单和缩略图…');notice('');try{const bundle=await readBundle(file);await importRecords(bundle.records,bundle.skipped,bundle.partial);if(Object.keys(bundle.folderNames).length)saveFolderNames({...folderNames,...bundle.folderNames});selectedFolder=bundle.records[0]?.folders?.slice(0,1)||[];state.view='all';state.page=1;render();}catch(error){notice(error.message,true);}finally{endTask();renderFolders();$('bundleInput').value='';}}
-async function importImages(files){if(!files.length||state.busy)return;beginTask('添加本地图片');try{const records=[];for(const file of files){if(state.cancelled)throw new Error('导入已取消。');records.push(await imageRecord(file));}await importRecords(records);}catch(error){notice(error.message,true);}finally{endTask();$('imagesInput').value='';}}
 async function search(mode='quick'){
-  if(!state.query||state.busy)return;if(!state.assets.length){notice('请先导入素材。',true);return;}if(!state.ready){notice('检索引擎正在准备，请稍候。');return;}
+  if(!state.query||state.busy)return;if(!state.assets.length){notice('请先刷新 COS 素材库。',true);return;}if(!state.ready){notice('检索引擎正在准备，请稍候。');return;}
   const full=mode==='full';if(mode==='quick'){$('fullSearch').hidden=true;state.quickReady=false;}
   beginTask(full?'全库精细匹配':mode==='quick'?'快速查找素材':'LightGlue 精细匹配','图片在当前浏览器中比对…');notice('');
   try{const skipped=await prepareCloudIndex();const result=await rpc('search',{blob:state.query,queryKey:state.queryKey,mode,full},progress);state.results=result.results;state.quickReady=!result.reason;state.view='results';state.page=1;$('filter').value='';render();
@@ -481,8 +443,6 @@ function updateCch(value){const url=validCch(value);$('openCch').hidden=!url;$('
 $('linksForm').onsubmit=async e=>{e.preventDefault();if(!state.detail||state.detail.cloud)return;const raw=$('cchInput').value.trim(),cch=validCch(raw);if(raw&&!cch){toast('CCH 链接需要使用 http 或 https。');return;}const updated={...state.detail,cch,shared:$('sharedInput').value.trim()};try{await putAssets([updated]);state.assets=state.assets.map(a=>a.id===updated.id?updated:a);state.detail=updated;updateCch(cch);render();toast('素材位置已保存。');}catch(error){toast('保存失败：'+error.message);}};
 $('copyOriginal').onclick=()=>copy(state.detail?.path);$('copyShared').onclick=()=>copy($('sharedInput').value.trim());$('closeDetail').onclick=()=>$('detail').close();
 $('detail').addEventListener('close',()=>{if(detailUrl)URL.revokeObjectURL(detailUrl);detailUrl=null;state.detail=null;});
-$('importButton').onclick=$('emptyImport').onclick=()=>$('bundleInput').click();$('bundleInput').onchange=()=>importZip($('bundleInput').files[0]);
-$('addImages').onclick=()=>$('imagesInput').click();$('imagesInput').onchange=()=>importImages([...$('imagesInput').files]);
 $('dropzone').onclick=$('replaceQuery').onclick=()=>$('queryInput').click();$('queryInput').onchange=()=>{useQuery($('queryInput').files[0]);$('queryInput').value='';};
 $('searchAgain').onclick=()=>search();
 const refineSearch=document.createElement('button');refineSearch.id='refineSearch';refineSearch.className='primary';refineSearch.textContent='LightGlue 精细匹配';refineSearch.hidden=true;refineSearch.onclick=()=>search('fine');$('status').after(refineSearch);
@@ -492,7 +452,7 @@ for(const event of ['dragenter','dragover'])$('dropzone').addEventListener(event
 $('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files[0])useQuery(e.dataTransfer.files[0]);};
 document.addEventListener('paste',e=>{if(document.querySelector('dialog[open]'))return;const image=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'))?.getAsFile()||[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(image){e.preventDefault();useQuery(image);}});
 $('pasteQuery').onclick=async()=>{if(!navigator.clipboard?.read){notice('请按 Ctrl+V 粘贴，或点击上方选择图片。',true);return;}try{const items=await navigator.clipboard.read();for(const item of items){const type=['image/png','image/jpeg','image/webp'].find(t=>item.types.includes(t));if(type){const blob=await item.getType(type);useQuery(new File([blob],'粘贴的截图.'+type.split('/')[1],{type}));return;}}notice('剪贴板中没有图片。请先复制图片，或点击上方选择图片。',true);}catch{notice('浏览器未允许读取剪贴板。请按 Ctrl+V 粘贴，或点击上方选择图片。',true);}};
-$('libraryTab').onclick=()=>{state.manage=false;render();};$('manageTab').onclick=()=>{state.manage=true;state.view='all';render();};
+$('libraryTab').onclick=()=>{state.manage=false;render();};
 $('folderDisclosure').onclick=event=>{
   const button=event.currentTarget;
   button.setAttribute('aria-expanded',String(button.getAttribute('aria-expanded')!=='true'));
@@ -508,20 +468,12 @@ $('renameFolderForm').onsubmit=e=>{
   try{saveFolderNames(names);$('renameFolderDialog').close();render();toast('文件夹名称已保存。');}catch{$('folderRenameError').textContent='保存失败，请检查浏览器是否允许本地存储。';}
 };
 $('refresh').onclick=async()=>{if(state.busy)return;beginTask('刷新素材库');$('cancelTask').hidden=true;try{
-  sharedGallery=await fetchSharedGallery();
-  const sync=cloudGallery?.connected&&cloudCanSync;
-  if(usingSnapshot||cloudGallery?.isAssistant||!cloudGallery?.connected){
-    const snapshot=await fetchCosSnapshot();
-    if(usingSnapshot&&!snapshot)throw new Error('网站缩略图库暂时无法读取，请稍后重试。');
-    await updateCloudCatalog(snapshot||{assets:[],expires:0});
-  }
-  else await updateCloudCatalog(await cloudGallery.catalog(undefined,{refresh:sync}));
+  const snapshot=await fetchCosSnapshot();
+  if(!snapshot)throw Error('COS 缩略图库暂时无法读取，请刷新重试。');
+  await updateCloudCatalog(snapshot);
+  state.ready=true;
   state.page=1;render();
-  if(usingSnapshot)notice(`网站缩略图库已更新 · ${cloudAssets.length.toLocaleString()} 张图片。`);
-  else if(cloudGallery?.connected)notice(sync
-    ?`已从 COS 同步目录 · ${cloudAssets.length.toLocaleString()} 张图片。新增缩略图将在后台生成。`
-    :`已读取图库缓存 · ${cloudAssets.length.toLocaleString()} 张图片。`);
-  else notice(sharedGallery?'共享图库已更新。':'已重新读取当前浏览器的素材库。');
+  notice('COS 素材库已更新 · '+cloudAssets.length.toLocaleString()+' 张图片。');
 }catch(error){notice(error.message,true);}finally{endTask();}};
 $('allView').onclick=()=>{state.view='all';state.page=1;render();};$('resultsView').onclick=()=>{state.view='results';state.page=1;render();};
 $('filter').oninput=()=>{state.page=1;state.selected.clear();render();};$('prev').onclick=()=>{state.page--;render();};$('next').onclick=()=>{state.page++;render();};
@@ -531,7 +483,7 @@ $('confirmDelete').onclick=async()=>{if(state.busy)return;beginTask('删除所�
 $('exportButton').onclick=async()=>{if(state.busy)return;beginTask('导出完整备份','备份包含图片、名称、路径和 CCH 链接。');$('cancelTask').hidden=true;try{const records=[],assets=visibleAssets();for(let i=0;i<assets.length;i++){const a=assets[i];records.push({...a,blob:await assetBlob(a)});progress(i/assets.length*100,`读取图片 ${i+1} / ${assets.length}`);}const blob=await exportBundle(records.map(a=>({...a,folders:assetFolders(a,folderModel.base)})),progress,folderNames),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='图迹备份-'+new Date().toISOString().slice(0,10)+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);notice('备份包已生成。请保存到安全位置，以便迁移和恢复。');}catch(error){notice(error.message,true);}finally{endTask();}};
 $('cancelTask').onclick=()=>{state.cancelled=true;cloudIndexAbort?.abort();worker.postMessage({type:'cancel'});$('cancelTask').disabled=true;$('taskNote').textContent='正在取消，请稍候…';};
 window.addEventListener('beforeunload',event=>{if(state.busy){event.preventDefault();event.returnValue='';}});
-notice('正在准备本机素材库与检索引擎…');
+notice('正在读取 COS 缩略图库…');
 load().finally(()=>{
   libraryLoading=false;
   render();
