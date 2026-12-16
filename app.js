@@ -12,7 +12,7 @@ let usingSnapshot=false;
 function visitorHelper(){return cloudGallery?.isAssistant?cloudGallery:cloudGallery?.visitorHelper;}
 let libraryLoading=true;
 
-let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,waitingQuery=null,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
+let requestId=0,objectUrls=[],queryUrl,detailUrl,toastTimer,folderModel={base:[],root:{children:new Map()}},selectedFolder=[],expandedFolders=new Set();
 const FOLDER_NAMES_KEY='tuji-folder-names-v1';let folderNames={},renamingFolder=null;
 try{folderNames=cleanFolderNames(JSON.parse(localStorage.getItem(FOLDER_NAMES_KEY)||'{}'));}catch{}
 function saveFolderNames(names){const clean=cleanFolderNames(names);localStorage.setItem(FOLDER_NAMES_KEY,JSON.stringify(clean));folderNames=clean;}
@@ -94,7 +94,7 @@ function render(){
     const body=document.createElement('div');body.className='card-body';const name=document.createElement('button');name.className='card-title';name.textContent=a.name;name.title=a.name;name.onclick=()=>openDetail(a.id);
     const heading=document.createElement('div');heading.className='card-heading';const edit=document.createElement('button');edit.className='card-edit';edit.textContent='编辑';edit.setAttribute('aria-label','编辑'+a.name+'的链接');edit.onclick=()=>openDetail(a.id);heading.append(name,edit);body.append(heading);
     const meta=document.createElement('p');meta.className='meta';meta.textContent=a.cloud?`COS 原图 · ${Math.round(a.size/1024)} KB`:`${a.features.width} × ${a.features.height} · ${Math.round(a.size/1024)} KB`;body.append(meta);
-    if(a.evidence){const evidence=document.createElement('div');evidence.className='evidence';evidence.textContent=`${a.evidence.engine==='ORB'?'快速匹配':'LightGlue'} · 几何验证 ${a.evidence.inliers} 个点`;body.append(evidence);}
+    if(a.evidence){const evidence=document.createElement('div');evidence.className='evidence';evidence.textContent=a.evidence.engine==='preview'?'初步匹配':`${a.evidence.engine==='ORB'?'快速匹配':'LightGlue'} · 几何验证 ${a.evidence.inliers} 个点`;body.append(evidence);}
     if(a.cloud){
       edit.hidden=true;
       if(cloudGallery){
@@ -170,6 +170,7 @@ async function updateCloudCatalog(catalog) {
   await reloadAssets();
   libraryLoading=false;
   render();
+  if(state.query&&!state.ready)previewMatches(state.query).catch(()=>{});
   await syncIndex();
 }
 
@@ -303,8 +304,39 @@ async function search(mode='quick'){
     $('fullSearch').hidden=mode==='quick'||full||Boolean(result.reason);
   }catch(error){notice(error.message,true);}finally{endTask();}
 }
-function useQuery(file){if(!file)return;if(file.size>15*1024*1024){notice('查询图片不能超过 15 MB。',true);return;}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){notice('请选择 JPG、PNG 或 WebP 图片。',true);return;}if(!state.ready){waitingQuery=file;notice('截图已接收，图库准备好后会自动查找。');return;}if(state.busy){notice('正在处理素材，请稍后重新粘贴图片。',true);return;}
-  state.query=file;state.queryKey++;state.quickReady=false;state.results=[];$('fullSearch').hidden=true;if(queryUrl)URL.revokeObjectURL(queryUrl);queryUrl=URL.createObjectURL(file);$('queryPreview').src=queryUrl;$('queryName').textContent=file.name||'粘贴的截图';$('queryBox').hidden=false;$('dropzone').hidden=true;updateButtons();search();
+
+const firstIndex=fetch('./cos-index/quick-1574.json',{cache:'force-cache'})
+  .then(r=>r.json()).then(rows=>rows.map(([id,b])=>[id,atob(b)])).catch(()=>[]);
+async function previewMatches(file){
+  const [rows,image]=await Promise.all([firstIndex,createImageBitmap(file,{resizeWidth:16,resizeHeight:16,resizeQuality:'high'})]);
+  try{
+    if(state.ready||state.query!==file||!rows.length)return;
+    const canvas=document.createElement('canvas');
+    canvas.width=canvas.height=16;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fff';ctx.fillRect(0,0,16,16);ctx.drawImage(image,0,0,16,16);
+    const data=ctx.getImageData(0,0,16,16).data;
+    const gray=Array.from({length:256},(_,i)=>data[i*4]*.299+data[i*4+1]*.587+data[i*4+2]*.114);
+    const ids=new Set(state.assets.map(a=>a.id));
+    const results=rows.filter(([id])=>ids.has(id)).map(([id,pixels])=>{
+      let diff=0;
+      for(let i=0;i<256;i++)diff+=Math.abs(gray[i]-pixels.charCodeAt(i));
+      return {id,diff,engine:'preview'};
+    });
+    if(!results.length)return;
+    state.results=results.sort((a,b)=>a.diff-b.diff).slice(0,24);
+    state.view='results';state.page=1;$('filter').value='';
+    render();notice('已按画面相似度找到初步结果，稍后自动更新匹配结果。');
+  }finally{image.close();}
+}
+function useQuery(file,pasted=false){if(!file)return;if(file.size>15*1024*1024){notice('查询图片不能超过 15 MB。',true);return;}if(!['image/jpeg','image/png','image/webp'].includes(file.type)){notice('请选择 JPG、PNG 或 WebP 图片。',true);return;}if(state.busy){notice('正在处理素材，请稍后重新粘贴图片。',true);return;}
+  state.query=file;state.queryKey++;state.quickReady=false;state.results=[];$('fullSearch').hidden=true;if(queryUrl)URL.revokeObjectURL(queryUrl);queryUrl=URL.createObjectURL(file);$('queryPreview').src=queryUrl;$('queryName').textContent=file.name||'粘贴的截图';$('queryBox').hidden=false;$('dropzone').hidden=true;$('queryBox').querySelector('strong').textContent=pasted?'已粘贴图片':'查找图片';
+  updateButtons();
+  if(state.ready)search();
+  else{
+    notice('正在比对图片…');
+    if(state.assets.length)previewMatches(file).catch(()=>{});
+  }
 }
 function openDetail(id){
   state.detail=state.assets.find(a=>a.id===id);
@@ -499,8 +531,8 @@ const fullSearch=document.createElement('button');fullSearch.id='fullSearch';ful
 $('clearQuery').onclick=()=>{if(state.busy)return;state.query=null;state.quickReady=false;state.results=[];state.view='all';$('queryBox').hidden=true;$('dropzone').hidden=false;$('fullSearch').hidden=true;if(queryUrl)URL.revokeObjectURL(queryUrl);queryUrl=null;notice('');render();};
 for(const event of ['dragenter','dragover'])$('dropzone').addEventListener(event,e=>{e.preventDefault();$('dropzone').classList.add('drag');});
 $('dropzone').ondragleave=()=>$('dropzone').classList.remove('drag');$('dropzone').ondrop=e=>{e.preventDefault();$('dropzone').classList.remove('drag');if(e.dataTransfer.files[0])useQuery(e.dataTransfer.files[0]);};
-document.addEventListener('paste',e=>{if(document.querySelector('dialog[open]'))return;const image=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'))?.getAsFile()||[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(image){e.preventDefault();useQuery(image);}});
-$('pasteQuery').onclick=async()=>{if(!navigator.clipboard?.read){notice('请按 Ctrl+V 粘贴，或点击上方选择图片。',true);return;}try{const items=await navigator.clipboard.read();for(const item of items){const type=['image/png','image/jpeg','image/webp'].find(t=>item.types.includes(t));if(type){const blob=await item.getType(type);useQuery(new File([blob],'粘贴的截图.'+type.split('/')[1],{type}));return;}}notice('剪贴板中没有图片。请先复制图片，或点击上方选择图片。',true);}catch{notice('浏览器未允许读取剪贴板。请按 Ctrl+V 粘贴，或点击上方选择图片。',true);}};
+document.addEventListener('paste',e=>{if(document.querySelector('dialog[open]'))return;const image=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'))?.getAsFile()||[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));if(image){e.preventDefault();useQuery(image,true);}});
+$('pasteQuery').onclick=async()=>{if(!navigator.clipboard?.read){notice('请按 Ctrl+V 粘贴，或点击上方选择图片。',true);return;}try{const items=await navigator.clipboard.read();for(const item of items){const type=['image/png','image/jpeg','image/webp'].find(t=>item.types.includes(t));if(type){const blob=await item.getType(type);useQuery(new File([blob],'粘贴的截图.'+type.split('/')[1],{type}),true);return;}}notice('剪贴板中没有图片。请先复制图片，或点击上方选择图片。',true);}catch{toast('请按 Ctrl+V 粘贴截图');notice('浏览器未允许读取剪贴板。请按 Ctrl+V 粘贴，或点击上方选择图片。',true);}};
 $('libraryTab').onclick=()=>{state.manage=false;render();};
 $('folderDisclosure').onclick=event=>{
   const button=event.currentTarget;
@@ -537,8 +569,6 @@ load().finally(()=>{
   libraryLoading=false;
   render();
 }).then(message=>{
-  const queued=waitingQuery;
-  waitingQuery=null;
-  if(queued)useQuery(queued);
+  if(state.query)search();
   else notice(message,Boolean(message));
 }).catch(error=>notice('启动失败：'+error.message,true));
