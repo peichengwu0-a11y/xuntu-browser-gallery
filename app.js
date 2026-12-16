@@ -130,6 +130,24 @@ async function load(){
     fetchSharedGallery(),
     createCosGallery().catch(error=>{console.warn(error.message);return null;})
   ]);
+  const helper=cloudGallery?.visitorHelper;
+  if(helper){
+    const launch=/^#xuntu=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+    if(launch) history.replaceState(null,'',location.pathname+location.search);
+    const slot='xuntu-browser-gallery:assistant';
+    let token=launch?.[1];
+    try{token ||= sessionStorage.getItem(slot);}catch{}
+    if(token){
+      try{
+        await helper.authorize(token);
+        cloudGallery=helper;
+        try{sessionStorage.setItem(slot,token);}catch{}
+      }catch(error){
+        try{sessionStorage.removeItem(slot);}catch{}
+        toast(error.message);
+      }
+    }
+  }
   const reconnect=cloudGallery?.local&&cloudGallery.canResume;
   let message='';
   if(reconnect||sharedGallery){
