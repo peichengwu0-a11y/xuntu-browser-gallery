@@ -14,10 +14,18 @@ function cloudAsset(item, imageUrl) {
 
 export async function fetchCosSnapshot() {
   const url = new URL('./cos-snapshot/manifest.json', import.meta.url);
+  if (typeof DecompressionStream==='function' && location.hostname===publishedSite.hostname) {
+    try {
+      const packed=await fetch(new URL('catalog.gz',url),{priority:'high',signal:AbortSignal.timeout(12000)});
+      if(packed.ok)return parseCatalog(await new Response(packed.body.pipeThrough(new DecompressionStream('gzip'))).json(),url);
+    }catch{/* Fall back to the uncompressed manifest. */}
+  }
   const response = await fetch(url, {cache:'no-cache', redirect:'error'});
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('网站缩略图库读取失败（' + response.status + '）。');
-  const manifest = await response.json();
+  return parseCatalog(await response.json(),url);
+}
+function parseCatalog(manifest,url){
   if (manifest.schema !== 1 || !Array.isArray(manifest.assets)) throw new Error('网站缩略图库格式无效。');
   const assets = manifest.assets.map(item => {
     if (!/^[a-f0-9]{64}$/.test(item.id) || !/^[a-f0-9]{64}$/.test(item.version)

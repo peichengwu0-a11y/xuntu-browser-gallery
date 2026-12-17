@@ -62,6 +62,7 @@ async function build(mode, directory) {
     }
     assets.push({...asset, preview});
   }
+  if (!exporting) await writeAtomic(path.join(target,'catalog.gz'),require('node:zlib').gzipSync(JSON.stringify({schema:1,assets})));
   // Readers see the new catalog only after all its referenced images are available.
   await writeAtomic(path.join(target, 'manifest.json'), JSON.stringify({schema:1, assets}) + '\n');
   console.log(`${assets.length} catalog entries, ${files.size} distinct WebP files`);
